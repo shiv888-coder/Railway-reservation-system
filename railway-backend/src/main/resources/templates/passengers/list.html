@@ -91,7 +91,7 @@
                     <tr th:each="p : ${passengers}">
                         <td style="color: var(--ir-text-muted);" th:text="'#' + ${p.passengerId}">#1</td>
                         <td>
-                            <strong th:text="${p.fullName}">Shiv Shankar Mal</strong>
+                            <strong th:text="${p.fullName}">Passenger Name</strong>
                         </td>
                         <td>
                             <span th:text="${p.age} + ' yrs'">21 yrs</span> &bull;
@@ -102,7 +102,7 @@
                             <span th:if="${!p.isSeniorCitizen()}" class="ir-badge ir-badge-mailexpress">General Adult</span>
                         </td>
                         <td th:text="${p.phone != null && !p.phone.isEmpty() ? p.phone : '--'}">+91 98765 43210</td>
-                        <td th:text="${p.email != null && !p.email.isEmpty() ? p.email : '--'}">shiv@example.com</td>
+                        <td th:text="${p.email != null && !p.email.isEmpty() ? p.email : '--'}">passenger@example.com</td>
                         <td>
                             <span th:text="${p.idProofType != null ? p.idProofType.label : 'Aadhaar'}"
                                   style="font-size: 0.8rem; background: #f1f5f9; padding: 0.2rem 0.4rem; border-radius: 4px;">Aadhaar</span>

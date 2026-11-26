@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Indian Railway Reservation System - Group 9 Theme
+   Railway Reservation System - Navy & White Theme
    Aesthetic: Authentic Indian Railways Navy Blue (#0b2545), Gold & Slate
    ========================================================================== */
 
@@ -485,4 +485,36 @@ body {
 
 .ir-footer a:hover {
     color: white;
+}
+
+@media (max-width: 768px) {
+    .ir-top-bar {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.25rem;
+        padding: 0.5rem 1rem;
+        font-size: 0.75rem;
+    }
+    .ir-header {
+        padding: 0.85rem 1rem;
+    }
+    .ir-logo-badge {
+        width: 40px;
+        height: 40px;
+        font-size: 1.05rem;
+        flex-shrink: 0;
+    }
+    .ir-brand-title {
+        font-size: 1.1rem;
+    }
+    .ir-brand-subtitle {
+        font-size: 0.7rem;
+    }
+    .ir-nav {
+        padding: 0 0.5rem;
+    }
+    .ir-nav a {
+        padding: 0.6rem 0.65rem;
+        font-size: 0.8rem;
+    }
 }

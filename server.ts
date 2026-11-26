@@ -1061,9 +1061,8 @@ async function startServer() {
         <body>
           <div class="box">
             <div class="spinner"></div>
-            <h2 style="margin-bottom: 0.5rem; font-size: 1.4rem;">Starting Indian Railways Spring Boot Server...</h2>
-            <p style="color: #cbd5e1; font-size: 0.95rem; margin-bottom: 0.75rem;">${bootstrapStatus}</p>
-            <p style="font-size: 0.8rem; color: #94a3b8;">B.Tech CSE Project &bull; Group 9 &bull; Shiv Shankar Mal (Roll: 27600124048)</p>
+            <h2 style="margin-bottom: 0.5rem; font-size: 1.4rem;">Starting Railway Reservation System...</h2>
+            <p style="color: #cbd5e1; font-size: 0.95rem; margin-bottom: 0;">${bootstrapStatus}</p>
           </div>
         </body>
         </html>

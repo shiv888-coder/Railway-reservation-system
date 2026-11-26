@@ -90,7 +90,7 @@
                         <tr th:each="rp, stat : ${reservation.passengers}">
                             <td th:text="${stat.count}">1</td>
                             <td>
-                                <strong th:text="${rp.passenger != null ? rp.passenger.fullName : 'Passenger #' + rp.passengerId}">Shiv Shankar Mal</strong>
+                                <strong th:text="${rp.passenger != null ? rp.passenger.fullName : 'Passenger #' + rp.passengerId}">Passenger Name</strong>
                                 <span th:if="${rp.passenger != null && rp.passenger.isSeniorCitizen()}" class="ir-badge ir-badge-rajdhani" style="font-size: 0.65rem; margin-left: 0.35rem;">Senior</span>
                             </td>
                             <td>
