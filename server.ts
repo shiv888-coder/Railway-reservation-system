@@ -1,7 +1,6 @@
 import express, { Request, Response } from 'express';
 import http from 'http';
 import { spawn } from 'child_process';
-import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
@@ -146,28 +145,64 @@ async function startServer() {
   const PORT = parseInt(process.env.PORT || '3000', 10);
   const HOST = process.env.HOST || '0.0.0.0';
 
-  app.use(express.json());
+  app.use('/api', express.json());
+
+  const SPRING_BOOT_HOST = '127.0.0.1';
+  const SPRING_BOOT_PORT = parseInt(process.env.SPRING_BOOT_PORT || '8085', 10);
+
+  const fetchSpringBootHealth = (): Promise<{ ok: boolean; statusCode: number; payload: any }> => {
+    return new Promise((resolve) => {
+      const probe = http.get(
+        { hostname: SPRING_BOOT_HOST, port: SPRING_BOOT_PORT, path: '/health', timeout: 1500 },
+        (proxyRes) => {
+          let raw = '';
+          proxyRes.setEncoding('utf8');
+          proxyRes.on('data', (chunk) => {
+            raw += chunk;
+          });
+          proxyRes.on('end', () => {
+            let parsed: any = null;
+            try {
+              parsed = JSON.parse(raw);
+            } catch {
+              parsed = null;
+            }
+            const code = proxyRes.statusCode || 503;
+            resolve({ ok: code >= 200 && code < 300, statusCode: code, payload: parsed });
+          });
+        }
+      );
+      probe.on('error', () => resolve({ ok: false, statusCode: 503, payload: null }));
+      probe.on('timeout', () => {
+        probe.destroy();
+        resolve({ ok: false, statusCode: 503, payload: null });
+      });
+    });
+  };
 
   /**
    * GET /api/health
-   * Standard Health Check & Runtime Diagnostics Endpoint
+   * Combined AI Studio Proxy + Java 21 Spring Boot / SQLite Health Check Endpoint
    */
-  app.get('/api/health', (_req: Request, res: Response) => {
-    const apiKey = (process.env.RAILWAY_API_KEY || '').trim();
-    const apiUrl = (process.env.RAILWAY_API_URL || '').trim();
-    const apiHost = (process.env.RAILWAY_API_HOST || '').trim();
+  app.get('/api/health', async (_req: Request, res: Response) => {
+    const springHealth = await fetchSpringBootHealth();
+    const overallUp = springHealth.ok;
 
-    return res.json({
-      status: 'UP',
-      message: 'Connected to Railway Reservation Production Server (Node.js/Express)',
-      runtime: `Node.js ${process.version}`,
-      uptime: Math.round(process.uptime()),
+    return res.status(overallUp ? 200 : 503).json({
+      status: overallUp ? 'UP' : 'STARTING',
+      message: overallUp
+        ? 'Connected to Indian Railway Reservation System (Java 21 Spring Boot + SQLite)'
+        : 'AI Studio proxy is online; waiting for Java 21 Spring Boot backend on port ' + SPRING_BOOT_PORT,
+      proxy: {
+        runtime: `Node.js ${process.version}`,
+        port: PORT,
+        uptime: Math.round(process.uptime()),
+      },
+      backend: springHealth.payload || {
+        status: 'UNAVAILABLE',
+        port: SPRING_BOOT_PORT,
+      },
       timestamp: new Date().toISOString(),
-      environment: process.env.NODE_ENV || 'production',
-      activeProxy: 'Node.js/Express (server.ts)',
-      liveApiConfigured: Boolean(apiKey && apiUrl),
-      liveApiProvider: apiHost || 'Unconfigured (Official Published Schedule Timetable Active)',
-      version: '3.0.0',
     });
   });
 
@@ -706,66 +741,312 @@ async function startServer() {
   });
 
   // Launch and proxy to Java 21 / Spring Boot 3 / Thymeleaf Application (Port 8085)
-  const SPRING_BOOT_HOST = '127.0.0.1';
-  const SPRING_BOOT_PORT = 8085;
+  const backendDir = path.resolve(__dirname, 'railway-backend');
+  const jarPath = path.resolve(backendDir, 'target/railway-reservation-system-1.0.0.jar');
+  const bootstrapLockFile = '/tmp/spring-boot-bootstrap.lock';
+  const bootstrapLogFile = '/tmp/spring-boot-bootstrap.log';
 
-  let springBootProcess: any = null;
+  let springBootProcess: ReturnType<typeof spawn> | null = null;
+  let bootstrapping = false;
+  let checkingPort = false;
+  let lastBootstrapFailureAt = 0;
+  let lastLaunchFailureAt = 0;
+  const BOOTSTRAP_RETRY_COOLDOWN_MS = 60_000;
+  const LAUNCH_RETRY_COOLDOWN_MS = 10_000;
+  let bootstrapStatus = 'Loading Java 21, Thymeleaf, and local SQLite database';
+
+  const isProcessAlive = (pid: number): boolean => {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const isAnotherBootstrapActive = (): boolean => {
+    try {
+      if (!fs.existsSync(bootstrapLockFile)) return false;
+      const rawPid = fs.readFileSync(bootstrapLockFile, 'utf-8').trim();
+      const pid = parseInt(rawPid, 10);
+      if (isProcessAlive(pid)) {
+        return true;
+      }
+      fs.unlinkSync(bootstrapLockFile);
+    } catch {
+      // Ignore stale lock errors
+    }
+    return false;
+  };
+
+  const isSpringBootListening = (): Promise<boolean> => {
+    return new Promise((resolve) => {
+      const probe = http.get(
+        { hostname: SPRING_BOOT_HOST, port: SPRING_BOOT_PORT, path: '/health', timeout: 1000 },
+        (res) => {
+          res.resume();
+          resolve((res.statusCode || 500) < 500);
+        }
+      );
+      probe.on('error', () => resolve(false));
+      probe.on('timeout', () => {
+        probe.destroy();
+        resolve(false);
+      });
+    });
+  };
+
   const ensureSpringBoot = () => {
     if (springBootProcess && !springBootProcess.killed && springBootProcess.exitCode === null) {
       return;
     }
-    const jarPath = path.resolve(__dirname, 'railway-backend/target/railway-reservation-system-1.0.0.jar');
-    if (fs.existsSync(jarPath)) {
+    if (bootstrapping || checkingPort) {
+      return;
+    }
+
+    // Prevent spawning duplicate JVM if Spring Boot is already bound to port 8085
+    checkingPort = true;
+    isSpringBootListening().then((alreadyUp) => {
+      checkingPort = false;
+      if (alreadyUp) {
+        return;
+      }
+      if (springBootProcess && !springBootProcess.killed && springBootProcess.exitCode === null) {
+        return;
+      }
+      if (bootstrapping || isAnotherBootstrapActive()) {
+        bootstrapStatus = 'Building Spring Boot application JAR (recovery already in progress)...';
+        return;
+      }
+
+      if (!fs.existsSync(jarPath)) {
+        const now = Date.now();
+        if (lastBootstrapFailureAt > 0 && now - lastBootstrapFailureAt < BOOTSTRAP_RETRY_COOLDOWN_MS) {
+          return;
+        }
+        bootstrapping = true;
+        bootstrapStatus = 'Building Spring Boot application JAR (cold container recovery)...';
+        console.log('[SpringBoot] Packaged JAR missing. Running single-flight cold-start recovery (log: ' + bootstrapLogFile + ')...');
+
+        // Redirect apt-get/mvn output to bootstrapLogFile so apt warnings never pollute dev-server stderr
+        const recoveryScript = [
+          'set -e',
+          'export DEBIAN_FRONTEND=noninteractive',
+          'exec >> ' + bootstrapLogFile + ' 2>&1',
+          'echo "=== Cold-start recovery $(date -Iseconds) ==="',
+          'if ! command -v java >/dev/null 2>&1 || ! command -v mvn >/dev/null 2>&1; then',
+          '  apt-get update -qq && apt-get install -y -qq --no-install-recommends openjdk-21-jdk-headless maven',
+          'fi',
+          'mvn -B -f pom.xml package -DskipTests',
+        ].join('\n');
+
+        const builder = spawn('bash', ['-c', recoveryScript], {
+          cwd: backendDir,
+          stdio: 'ignore',
+        });
+
+        if (builder.pid) {
+          try {
+            fs.writeFileSync(bootstrapLockFile, String(builder.pid), 'utf-8');
+          } catch {
+            // Ignore lock write failure
+          }
+        }
+
+        const clearLock = () => {
+          try {
+            if (fs.existsSync(bootstrapLockFile)) {
+              fs.unlinkSync(bootstrapLockFile);
+            }
+          } catch {
+            // Ignore
+          }
+        };
+
+        builder.on('exit', (code) => {
+          bootstrapping = false;
+          clearLock();
+          if (code === 0 && fs.existsSync(jarPath)) {
+            lastBootstrapFailureAt = 0;
+            bootstrapStatus = 'Starting Indian Railways Spring Boot Server...';
+            console.log('[SpringBoot] Cold-start JAR build completed successfully.');
+            ensureSpringBoot();
+          } else {
+            lastBootstrapFailureAt = Date.now();
+            bootstrapStatus = `Spring Boot cold-start build failed (exit code ${code}). Retrying in 60s...`;
+            console.error('[SpringBoot]', bootstrapStatus, 'See', bootstrapLogFile);
+          }
+        });
+
+        builder.on('error', (err) => {
+          bootstrapping = false;
+          clearLock();
+          lastBootstrapFailureAt = Date.now();
+          bootstrapStatus = `Recovery spawn error: ${err.message}`;
+          console.error('[SpringBoot]', bootstrapStatus);
+        });
+        return;
+      }
+
+      const now = Date.now();
+      if (lastLaunchFailureAt > 0 && now - lastLaunchFailureAt < LAUNCH_RETRY_COOLDOWN_MS) {
+        return;
+      }
+
       console.log('[SpringBoot] Starting Java 21 Spring Boot server on port', SPRING_BOOT_PORT);
+      bootstrapStatus = 'Starting Indian Railways Spring Boot Server...';
       try {
-        springBootProcess = spawn('java', ['-jar', jarPath, `--server.port=${SPRING_BOOT_PORT}`], {
-          cwd: path.resolve(__dirname, 'railway-backend'),
-          stdio: 'inherit',
+        const jvmArgs = [
+          '-XX:+UseContainerSupport',
+          '-XX:MaxRAMPercentage=65.0',
+          '-jar',
+          jarPath,
+          `--server.port=${SPRING_BOOT_PORT}`,
+        ];
+        springBootProcess = spawn('java', jvmArgs, {
+          cwd: backendDir,
+          stdio: ['ignore', 'pipe', 'pipe'],
         });
-        springBootProcess.on('exit', (code: number) => {
-          console.warn(`[SpringBoot] Process exited with code ${code}`);
+
+        springBootProcess.stdout?.on('data', (chunk: Buffer) => {
+          const text = chunk.toString('utf8').trimEnd();
+          if (text) console.log(text);
+        });
+
+        springBootProcess.stderr?.on('data', (chunk: Buffer) => {
+          const text = chunk.toString('utf8').trimEnd();
+          if (text) console.log('[SpringBoot]', text);
+        });
+
+        springBootProcess.on('exit', (code) => {
+          if (code !== 0 && code !== null) {
+            lastLaunchFailureAt = Date.now();
+            console.log(`[SpringBoot] Process exited with code ${code}`);
+          }
           springBootProcess = null;
         });
-        springBootProcess.on('error', (err: any) => {
-          console.error('[SpringBoot] Process spawn error:', err);
+        springBootProcess.on('error', (err) => {
+          lastLaunchFailureAt = Date.now();
+          console.error('[SpringBoot] Process spawn error:', err.message);
           springBootProcess = null;
         });
-      } catch (err) {
-        console.error('[SpringBoot] Launch failed:', err);
+      } catch (err: any) {
+        lastLaunchFailureAt = Date.now();
+        console.error('[SpringBoot] Launch failed:', err?.message || err);
         springBootProcess = null;
       }
+    });
+  };
+
+  const shutdownSpringBoot = () => {
+    if (springBootProcess && !springBootProcess.killed) {
+      springBootProcess.kill('SIGTERM');
+      springBootProcess = null;
     }
   };
+  process.on('SIGINT', () => {
+    shutdownSpringBoot();
+    process.exit(0);
+  });
+  process.on('SIGTERM', () => {
+    shutdownSpringBoot();
+    process.exit(0);
+  });
+  process.on('exit', shutdownSpringBoot);
 
   ensureSpringBoot();
 
-  // Forward browser page and static requests to Spring Boot
-  app.use((req: Request, res: Response, next) => {
+  const rewriteLocationHeader = (locationValue: string, incomingHost?: string): string => {
+    const internalOriginPattern = new RegExp(
+      `^https?:\\/\\/(127\\.0\\.0\\.1|localhost):${SPRING_BOOT_PORT}(?=\\/|$)`,
+      'i'
+    );
+    let rewritten = locationValue.replace(internalOriginPattern, '');
+    if (incomingHost) {
+      const escapedHost = incomingHost.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const incomingOriginPattern = new RegExp(`^https?:\\/\\/${escapedHost}(?=\\/|$)`, 'i');
+      rewritten = rewritten.replace(incomingOriginPattern, '');
+    }
+    return rewritten || '/';
+  };
+
+  const isHtmlNavigationRequest = (req: Request): boolean => {
+    const accept = String(req.headers.accept || '');
+    if (req.path.startsWith('/css/') || req.path.startsWith('/js/') || req.path.startsWith('/images/')) {
+      return false;
+    }
+    if (req.path === '/favicon.ico' || req.path === '/favicon.svg' || req.path === '/health') {
+      return false;
+    }
+    return accept.includes('text/html') || accept === '*/*' || accept === '';
+  };
+
+  // Forward browser page, form submission, and static asset requests to Spring Boot
+  app.use((req: Request, res: Response) => {
     ensureSpringBoot();
-    if (req.path.startsWith('/react') || req.path.startsWith('/@vite') || req.path.startsWith('/src/')) {
-      return next();
+
+    const forwardHeaders: http.OutgoingHttpHeaders = {
+      ...req.headers,
+      host: `${SPRING_BOOT_HOST}:${SPRING_BOOT_PORT}`,
+    };
+    if (req.headers.host && !forwardHeaders['x-forwarded-host']) {
+      forwardHeaders['x-forwarded-host'] = req.headers.host;
+    }
+    if (!forwardHeaders['x-forwarded-proto']) {
+      forwardHeaders['x-forwarded-proto'] = req.protocol || 'http';
     }
 
-    const options = {
+    const options: http.RequestOptions = {
       hostname: SPRING_BOOT_HOST,
       port: SPRING_BOOT_PORT,
       path: req.url,
       method: req.method,
-      headers: {
-        ...req.headers,
-        host: `${SPRING_BOOT_HOST}:${SPRING_BOOT_PORT}`,
-      },
+      headers: forwardHeaders,
     };
 
     const proxyReq = http.request(options, (proxyRes) => {
-      res.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
+      if (res.headersSent) {
+        proxyRes.resume();
+        return;
+      }
+
+      const responseHeaders: http.IncomingHttpHeaders = { ...proxyRes.headers };
+      const incomingHost = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+      if (typeof responseHeaders.location === 'string') {
+        responseHeaders.location = rewriteLocationHeader(responseHeaders.location, incomingHost);
+      }
+
+      res.writeHead(proxyRes.statusCode || 200, responseHeaders);
       proxyRes.pipe(res);
     });
 
+    req.on('aborted', () => {
+      proxyReq.destroy();
+    });
+
     proxyReq.on('error', () => {
-      res.status(503).send(`
+      if (res.headersSent) {
+        return;
+      }
+
+      if (!isHtmlNavigationRequest(req)) {
+        res.setHeader('Retry-After', '2');
+        if (req.path === '/health') {
+          res.status(503).json({
+            status: 'STARTING',
+            service: 'Indian Railway Reservation System',
+            message: bootstrapStatus,
+          });
+        } else {
+          res.status(503).end();
+        }
+        return;
+      }
+
+      res.status(200).setHeader('Cache-Control', 'no-store').send(`
         <!DOCTYPE html>
-        <html>
+        <html lang="en">
         <head>
           <meta charset="utf-8">
           <meta http-equiv="refresh" content="2">
@@ -781,7 +1062,7 @@ async function startServer() {
           <div class="box">
             <div class="spinner"></div>
             <h2 style="margin-bottom: 0.5rem; font-size: 1.4rem;">Starting Indian Railways Spring Boot Server...</h2>
-            <p style="color: #cbd5e1; font-size: 0.95rem; margin-bottom: 0.75rem;">Loading Java 21, Thymeleaf, and local SQLite database</p>
+            <p style="color: #cbd5e1; font-size: 0.95rem; margin-bottom: 0.75rem;">${bootstrapStatus}</p>
             <p style="font-size: 0.8rem; color: #94a3b8;">B.Tech CSE Project &bull; Group 9 &bull; Shiv Shankar Mal (Roll: 27600124048)</p>
           </div>
         </body>
@@ -796,22 +1077,8 @@ async function startServer() {
     }
   });
 
-  // Mount Vite development middlewares or serve production dist
-  if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
-    app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.resolve(__dirname, 'dist/index.html'));
-    });
-  }
-
   app.listen(PORT, HOST, () => {
-    console.log(`Railway Reservation Server running on http://${HOST}:${PORT}`);
+    console.log(`AI Studio Proxy running on http://${HOST}:${PORT} -> Spring Boot on http://${SPRING_BOOT_HOST}:${SPRING_BOOT_PORT}`);
   });
 }
 

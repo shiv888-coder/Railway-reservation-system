@@ -4,6 +4,7 @@ import com.railway.reservation.dao.*;
 import com.railway.reservation.db.DatabaseManager;
 import com.railway.reservation.service.*;
 import com.railway.reservation.service.impl.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -15,7 +16,8 @@ import org.springframework.context.annotation.Configuration;
 public class RailwayAppConfig {
 
     @Bean
-    public DatabaseManager databaseManager() {
+    public DatabaseManager databaseManager(@Value("${railway.db.path:railway.db}") String dbPath) {
+        DatabaseManager.setConfiguredDbPath(dbPath);
         return DatabaseManager.getInstance();
     }
 

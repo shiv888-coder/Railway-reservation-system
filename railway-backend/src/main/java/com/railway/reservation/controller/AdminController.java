@@ -45,9 +45,17 @@ public class AdminController {
     }
 
     @GetMapping("/login")
-    public String showLoginForm(HttpSession session) {
-        if (session.getAttribute("adminUser") != null) {
+    public String showLoginForm(
+            @RequestParam(value = "error", required = false) String error,
+            HttpSession session,
+            Model model) {
+        if (session != null && session.getAttribute("adminUser") != null) {
             return "redirect:/admin/dashboard";
+        }
+        if ("auth_required".equals(error)) {
+            model.addAttribute("errorMessage", "Administrative authentication required to access this area.");
+        } else if ("session_expired".equals(error)) {
+            model.addAttribute("errorMessage", "Session expired. Please log in again.");
         }
         return "admin/login";
     }
@@ -56,12 +64,18 @@ public class AdminController {
     public String authenticate(
             @RequestParam String username,
             @RequestParam String password,
-            HttpSession session,
+            jakarta.servlet.http.HttpServletRequest request,
             RedirectAttributes redirectAttributes) {
 
         Optional<AdminUser> adminOpt = adminUserDAO.authenticate(username, password);
         if (adminOpt.isPresent()) {
-            session.setAttribute("adminUser", adminOpt.get());
+            // Stage 5 Security: Defend against session fixation attacks
+            HttpSession existingSession = request.getSession(false);
+            if (existingSession != null) {
+                existingSession.invalidate();
+            }
+            HttpSession newSession = request.getSession(true);
+            newSession.setAttribute("adminUser", adminOpt.get());
             return "redirect:/admin/dashboard";
         } else {
             redirectAttributes.addFlashAttribute("errorMessage", "Invalid administrative username or password.");

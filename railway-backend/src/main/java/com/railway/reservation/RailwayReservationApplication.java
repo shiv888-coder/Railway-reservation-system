@@ -20,15 +20,28 @@ public class RailwayReservationApplication {
 
     @Bean
     public CommandLineRunner databaseInitializer(
-            @Value("${railway.db.path:railway.db}") String dbPath) {
+            @Value("${railway.db.path:railway.db}") String dbPath,
+            @Value("${server.port:8080}") int serverPort,
+            @Value("${railway.admin.username:admin}") String adminUsername,
+            @Value("${railway.admin.password:}") String adminPassword,
+            DatabaseManager dbManager,
+            com.railway.reservation.dao.AdminUserDAO adminUserDAO) {
         return args -> {
-            DatabaseManager.setConfiguredDbPath(dbPath);
-            DatabaseManager dbManager = DatabaseManager.getInstance();
             dbManager.initializeDatabase();
+
+            // Stage 5 Security: Ensure BCrypt password hashing and environment credential configuration
+            if (adminPassword != null && !adminPassword.trim().isEmpty()) {
+                adminUserDAO.createOrUpdateAdmin(adminUsername.trim(), adminPassword.trim(), "System Administrator", "ADMIN");
+                System.out.println("   [SECURITY] Admin credentials successfully initialized/updated from environment configuration.");
+            } else {
+                adminUserDAO.ensureDefaultAdminSecured();
+            }
+
             System.out.println("=====================================================================");
             System.out.println("🚆 Indian Railway Reservation System (Spring Boot Web Interface)");
             System.out.println("   Database: " + dbPath + " [INITIALIZED & VERIFIED]");
-            System.out.println("   Server running on: http://localhost:8080");
+            System.out.println("   Server listening on port: " + serverPort);
+            System.out.println("   Security: BCrypt Password Encryption Active (Rounds: 12)");
             System.out.println("=====================================================================");
         };
     }

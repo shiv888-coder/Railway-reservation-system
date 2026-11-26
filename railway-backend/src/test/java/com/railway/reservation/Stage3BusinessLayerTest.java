@@ -341,7 +341,7 @@ public class Stage3BusinessLayerTest {
         request.setTrainNumber(trainNum);
         request.setSourceStationCode("HWH");
         request.setDestinationStationCode("NDLS");
-        request.setJourneyDate("2026-11-28");
+        request.setJourneyDate(java.time.LocalDate.now().plusDays(12).toString());
         request.setCoachClass(coachClass);
         request.setPassengers(List.of(
                 new Passenger(0, "Shiv Shankar Mal", 62, Gender.MALE, "9876543210", "shiv@test.com", IdProofType.AADHAAR, "123456789012", null),
@@ -379,7 +379,7 @@ public class Stage3BusinessLayerTest {
         request.setTrainNumber(trainNum);
         request.setSourceStationCode("HWH");
         request.setDestinationStationCode("NDLS");
-        request.setJourneyDate("2026-11-29");
+        request.setJourneyDate(java.time.LocalDate.now().plusDays(14).toString());
         request.setCoachClass(coachClass);
         request.setPassengers(List.of(
                 new Passenger("Gaurav Bose", 31, Gender.MALE, "9830012345", IdProofType.AADHAAR, "555566667777")

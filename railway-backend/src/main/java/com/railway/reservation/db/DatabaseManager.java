@@ -59,6 +59,11 @@ public class DatabaseManager {
 
     public DatabaseManager(String dbPath) {
         this.dbPath = dbPath;
+        File dbFile = new File(dbPath);
+        File parentDir = dbFile.getParentFile();
+        if (parentDir != null && !parentDir.exists()) {
+            parentDir.mkdirs();
+        }
         this.jdbcUrl = "jdbc:sqlite:" + dbPath;
     }
 
@@ -76,7 +81,8 @@ public class DatabaseManager {
         Connection conn = DriverManager.getConnection(jdbcUrl);
         try (Statement stmt = conn.createStatement()) {
             stmt.execute("PRAGMA foreign_keys = ON;");
-            stmt.execute("PRAGMA busy_timeout = 5000;");
+            stmt.execute("PRAGMA busy_timeout = 10000;");
+            stmt.execute("PRAGMA journal_mode = WAL;");
         }
         return conn;
     }

@@ -142,7 +142,7 @@ public class Stage4WebInterfaceTest {
                         .param("trainNumber", "12301")
                         .param("sourceStationCode", "HWH")
                         .param("destinationStationCode", "NDLS")
-                        .param("journeyDate", "2026-11-25")
+                        .param("journeyDate", java.time.LocalDate.now().plusDays(10).toString())
                         .param("coachClass", "THIRD_AC")
                         .param("passengers[0].fullName", "Shiv Shankar Mal")
                         .param("passengers[0].age", "21")

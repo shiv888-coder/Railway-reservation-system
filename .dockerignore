@@ -1,0 +1,31 @@
+# Ignore Node.js / Vite / AI Studio preview files from Docker build context
+node_modules/
+dist/
+data/
+src/
+index.html
+package.json
+package-lock.json
+bun.lock
+server.ts
+test_suite.ts
+tsconfig.json
+vite.config.ts
+
+# Ignore Maven build outputs and local SQLite runtime artifacts
+railway-backend/target/
+railway-backend/*.db
+railway-backend/*.db-wal
+railway-backend/*.db-shm
+*.log
+
+# Ignore Git, IDE, and environment secrets
+.git/
+.gitignore
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/
+.aistudio/
+*.md
